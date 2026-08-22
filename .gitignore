@@ -8,6 +8,9 @@
 .dev-kit/.eval-cache/
 .dev-kit/logs/
 logs/
+# GUI bridge/server runtime SQLite database (archidraw.db + -shm/-wal).
+# Recreated on every dev-launch; never committed.
+.data/
 # <<< dev-kit <<<
 
 # Node / pnpm
