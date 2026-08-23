@@ -1,0 +1,135 @@
+name: validate-plugin
+
+on:
+  pull_request:
+    paths:
+      - ".claude-plugin/**"
+      - ".codex-plugin/**"
+      - "packages/mcp-server/**"
+      - "skills/**"
+      - "LICENSE"
+      - "CHANGELOG.md"
+      - "validate-plugin.yml"
+  push:
+    branches: [main]
+    paths:
+      - ".claude-plugin/**"
+      - ".codex-plugin/**"
+      - "packages/mcp-server/**"
+      - "skills/**"
+      - "LICENSE"
+      - "CHANGELOG.md"
+      - "validate-plugin.yml"
+
+jobs:
+  validate:
+    name: Validate plugin payload (build + test + schema)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "10.18.0"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build mcp-server + workspace deps
+        run: |
+          pnpm --filter @archidraw/schema --filter @archidraw/store --filter @archidraw/mcp-server build
+
+      - name: Test mcp-server
+        run: pnpm --filter @archidraw/mcp-server test
+
+      - name: LICENSE present + MIT
+        run: |
+          test -f LICENSE
+          head -1 LICENSE | grep -qi "MIT License"
+
+      - name: plugin.json schema (CC + Codex)
+        run: |
+          set -e
+          for f in .claude-plugin/plugin.json .codex-plugin/plugin.json; do
+            jq -e '.name == "archidraw" and .version == "0.3.0" and .description and .mcpServers' "$f"
+          done
+
+      - name: mcp.json sanity (CC + Codex)
+        run: |
+          set -e
+          for f in .claude-plugin/mcp.json .codex-plugin/mcp.json; do
+            jq -e '.mcpServers.archidraw.command | length > 0' "$f"
+          done
+
+      - name: Version drift check
+        run: |
+          set -e
+          V_CC=$(jq -r '.version' .claude-plugin/plugin.json)
+          V_CODEX=$(jq -r '.version' .codex-plugin/plugin.json)
+          V_RT=$(jq -r '.version' packages/mcp-server/package.json)
+          test "$V_CC" = "$V_CODEX" || { echo "Drift: .codex-plugin/plugin.json ($V_CODEX) != .claude-plugin/plugin.json ($V_CC)"; exit 1; }
+          test "$V_CC" = "$V_RT" || { echo "Drift: packages/mcp-server/package.json ($V_RT) != plugin manifests ($V_CC)"; exit 1; }
+          echo "Versions aligned: $V_CC"
+
+      - name: CHANGELOG freshness
+        run: |
+          set -e
+          V_CC=$(jq -r '.version' .claude-plugin/plugin.json)
+          # Extract the version from the first `## [X.Y.Z]` heading in CHANGELOG.md.
+          TOP=$(grep -m1 '^## \[' CHANGELOG.md | sed -E 's/^## \[([0-9]+\.[0-9]+\.[0-9]+)\].*$/\1/')
+          if [ -z "$TOP" ]; then
+            echo "Could not parse a version out of CHANGELOG.md (looked for '^## [X.Y.Z]')."
+            exit 1
+          fi
+          if [ "$TOP" != "$V_CC" ]; then
+            echo "CHANGELOG top entry [$TOP] does not match plugin version [$V_CC]."
+            exit 1
+          fi
+          echo "CHANGELOG top: [$TOP]"
+
+      - name: marketplace.json schema
+        run: |
+          set -e
+          # Canonical shape (matches dev-kit's marketplace.json at
+          # ~/.claude/plugins/marketplaces/dev-kit/.claude-plugin/marketplace.json):
+          #   $schema: anthropic.com/claude-code/marketplace.schema.json
+          #   owner.url (NOT email)
+          #   plugins[].source = { source: "url", url, ref }
+          #   version lives ONLY in .claude-plugin/plugin.json (single source of truth)
+          jq -e '
+            .["$schema"] == "https://anthropic.com/claude-code/marketplace.schema.json"
+            and .name
+            and .owner.name
+            and .owner.url
+            and (.plugins | length > 0)
+            and .plugins[0].name == "archidraw"
+            and .plugins[0].description
+            and .plugins[0].source.source == "url"
+            and .plugins[0].source.url
+            and .plugins[0].source.ref
+          ' .claude-plugin/marketplace.json
+
+      - name: SKILL.md frontmatter compliance
+        run: |
+          set -e
+          for f in name description when_to_use "allowed-tools" category; do
+            head -25 skills/archidraw/SKILL.md | grep -E "^${f}:" >/dev/null \
+              || { echo "SKILL.md missing frontmatter field: ${f}"; exit 1; }
+          done
+
+      - name: claude plugin validate (soft)
+        continue-on-error: true
+        run: |
+          if command -v claude >/dev/null 2>&1; then
+            claude plugin validate .claude-plugin
+          else
+            echo "::notice::claude CLI not available in runner; skipping claude plugin validate (Anthropic review pipeline runs the same check on submission)"
+          fi
