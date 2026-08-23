@@ -1,5 +1,26 @@
 # CHANGELOG -- archidraw
 
+## [0.3.0] -- 2026-08-23
+
+### Version bump (placeholder; follow-up PR adds the actual plugin-marketplace artifacts)
+
+Aligns `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, and `@archidraw/mcp-server/package.json` to `0.3.0`. The actual surface change (`.claude-plugin/marketplace.json`, `.github/workflows/validate-plugin.yml`, `CONTRIBUTING.md`, SKILL.md frontmatter normalization, README install section, and the README/Lockfile hygiene) is added in the follow-up PR `feat/plugin-marketplace`.
+
+Adding LICENSE (MIT, 2026 Sang Hee) so the manifest's MIT license declaration is backed by an actual file.
+
+## [0.2.0] -- 2026-08-19
+
+### Plugin-shape release
+
+Promote the in-repo MCP setup to a distributable plugin shape for both Claude Code and Codex. Existing in-tree installs keep working; new installs use `claude plugin install /path/to/archidraw-0.2.0.tgz`.
+
+### Added
+
+- **`.claude-plugin/plugin.json`** -- Anthropic-schema manifest. Declares `archidraw` MCP server, MIT license, `homepage`/`repository`.
+- **`.claude-plugin/mcp.json`** -- single MCP server entry using `${CLAUDE_PLUGIN_ROOT}/bin/archidraw-mcp` and `${CLAUDE_PLUGIN_DATA}/archidraw.db`.
+- **`.codex-plugin/plugin.json` + `.codex-plugin/mcp.json`** -- parallel Codex manifest with the relative-path workaround for the unresolved `${CLAUDE_PLUGIN_ROOT}` interpolation bug (openai/codex#19582).
+- **`bin/archidraw-mcp`** -- stdio entrypoint shared across both runtimes. Lazy `pnpm install --prod --frozen-lockfile` + `pnpm --filter @archidraw/mcp-server build` on first call.
+
 ## [0.1.0] -- 2026-08-11
 
 ### Initial release

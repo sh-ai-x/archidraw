@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin",
   "name": "archidraw",
   "displayName": "archidraw",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local-first whiteboard with MCP tools for scene CRUD. Edit scenes through Claude Code or Codex; render live via the bundled GUI.",
   "author": {
     "name": "sh-ai-x"
