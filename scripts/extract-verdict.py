@@ -355,9 +355,23 @@ def _auto_fetch_pr_comments_verdict() -> str:
     # `claude-evil-fork`. Pin to specific GitHub user IDs instead —
     # these are not centrally reserved but cannot be impersonated without
     # compromising the upstream account. Whitelist:
-    #   209825114 — claude[bot]         (the AI reviewer/security)
-    #   285987422 — sh-ai-x (operator)  (override / re-verdict comments)
-    TRUSTED_AUTHOR_IDS = {209825114, 285987422}
+    #   209825114 — claude[bot]            (direct claude-code-action posts)
+    #   285987422 — sh-ai-x (operator)     (override / re-verdict comments)
+    #   41898282  — github-actions[bot]    (the actual poster for AI review
+    #                                       comments in this repo — the
+    #                                       claude-code-action uses
+    #                                       actions/github-script under the
+    #                                       hood, which posts as
+    #                                       github-actions[bot], NOT as
+    #                                       claude[bot]. Without this entry
+    #                                       the auto-fetch silently drops
+    #                                       every AI verdict comment, the
+    #                                       verdict stays PARSE_FAILED, and
+    #                                       the severity gate hard-fails —
+    #                                       the exact failure mode this
+    #                                       fallback was written to recover
+    #                                       from. Issue: PR #53 / 2026-08-23.)
+    TRUSTED_AUTHOR_IDS = {209825114, 285987422, 41898282}
     # Two-pass filter: first pass keeps only comments strictly newer
     # than the cutoff (#244 stale-comment flap protection); if that
     # pass yields zero comments, fall back to scanning ALL claude[bot]
