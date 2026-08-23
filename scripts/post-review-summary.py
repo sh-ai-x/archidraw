@@ -136,6 +136,11 @@ def _extract_activity(text):
     is present (some claude-code-action runs write just the result line
     instead of the full JSONL stream) and reports its num_turns, cost, and
     permission_denials_count so reviewers can see *something* useful.
+
+    Handles three shapes:
+      1. JSONL stream (one JSON object per line, compact)
+      2. Pretty-printed JSON (single object, multi-line indented)
+      3. Pretty-printed JSON array (multiple objects, multi-line indented)
     """
     files_read = []
     grep_patterns = []
@@ -143,28 +148,23 @@ def _extract_activity(text):
     bash_calls = []
     num_turns = 0
     result_meta = None
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or not line.startswith("{"):
-            continue
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+
+    def _consume(msg):
+        nonlocal num_turns, result_meta
         if not isinstance(msg, dict):
-            continue
+            return
         mtype = msg.get("type")
         if mtype == "result":
             result_meta = msg
-            continue
+            return
         if mtype != "assistant":
-            continue
+            return
         num_turns += 1
         content = msg.get("message", {}).get("content")
         if content is None:
             content = msg.get("content")
         if not isinstance(content, list):
-            continue
+            return
         for block in content:
             if not (isinstance(block, dict) and block.get("type") == "tool_use"):
                 continue
@@ -188,6 +188,34 @@ def _extract_activity(text):
                 cmd = (inp.get("command") or "").strip()
                 if cmd and cmd not in bash_calls:
                     bash_calls.append(cmd.splitlines()[0][:200])
+
+    # Try JSONL first (the common case for claude-code-action).
+    jsonl_hits = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        jsonl_hits += 1
+        _consume(msg)
+
+    # Fallback: file might be pretty-printed JSON (object or array) instead
+    # of JSONL. Try to parse the whole text as one JSON document.
+    if jsonl_hits <= 1:
+        stripped = text.strip()
+        if stripped.startswith(("{", "[")):
+            try:
+                doc = json.loads(stripped)
+            except json.JSONDecodeError:
+                doc = None
+            if isinstance(doc, dict):
+                _consume(doc)
+            elif isinstance(doc, list):
+                for item in doc:
+                    _consume(item)
 
     # Fall back to the result envelope's num_turns if no assistant messages
     # were present in the stream (some claude-code-action runs only persist
