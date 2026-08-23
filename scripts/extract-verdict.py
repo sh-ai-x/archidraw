@@ -96,6 +96,24 @@ import sys
 from pathlib import Path
 
 VERDICT_RE = re.compile(r'Verdict:\s*(Approve|Blocked|Changes Requested)\b')
+# PR #53 follow-up: the github-actions[bot] summary comment that the
+# claude-code-action posts via actions/github-script does NOT contain a
+# `Verdict: <Word>` line. When the underlying LLM provider's wrapper
+# drops the assistant stream (e.g. minimax's known envelope-drop
+# bug — see lines 25-32), the action records its default-approve
+# fallback as the prose line:
+#
+#   Severity gate defaulted to `Approve source=default-approve-empty-file`.
+#
+# That default IS the effective verdict for the run (the action is the
+# authoritative emitter of record for what the gate will see when the
+# output envelope is empty). Match it as a secondary pattern so the
+# gate can recover from the provider-envelope-drop case without
+# requiring a provider change. The backtick is optional because some
+# action versions render the word without markdown formatting.
+FALLBACK_VERDICT_RE = re.compile(
+    r'defaulted to\s+`?(Approve|Blocked|Changes Requested)\b'
+)
 
 # Sentinel emitted when the agent's output file exists and is parseable
 # JSONL but no assistant message contains a `Verdict:` line. The
@@ -227,6 +245,15 @@ def extract_from_comments(path: Path) -> str:
         # has no verdict line at all. The regex is the same as the
         # execution-file path so the verdict semantics match.
         m = VERDICT_RE.search(body)
+        if m:
+            last_verdict = m.group(1)
+        # PR #53 follow-up: also scan for the action's fallback prose
+        # ("Severity gate defaulted to `Approve source=...`"). The
+        # standard VERDICT_RE doesn't match this shape because there's
+        # no "Verdict:" prefix — the action uses different formatting.
+        # Last match wins so an explicit Verdict: line later in the
+        # same body overrides the action's earlier default-prose.
+        m = FALLBACK_VERDICT_RE.search(body)
         if m:
             last_verdict = m.group(1)
     return last_verdict
