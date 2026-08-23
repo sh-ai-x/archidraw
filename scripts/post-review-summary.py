@@ -131,12 +131,18 @@ def _extract_activity(text):
     trailing text). Returns a markdown bullet list of files Read, Grep
     patterns used, and Bash invocations targeting the PR — enough signal
     for a human reviewer to see what the agent actually inspected.
+
+    Also picks up the final `{"type":"result",...}` envelope when only that
+    is present (some claude-code-action runs write just the result line
+    instead of the full JSONL stream) and reports its num_turns, cost, and
+    permission_denials_count so reviewers can see *something* useful.
     """
     files_read = []
     grep_patterns = []
     globs = []
     bash_calls = []
     num_turns = 0
+    result_meta = None
     for line in text.splitlines():
         line = line.strip()
         if not line or not line.startswith("{"):
@@ -147,7 +153,11 @@ def _extract_activity(text):
             continue
         if not isinstance(msg, dict):
             continue
-        if msg.get("type") != "assistant":
+        mtype = msg.get("type")
+        if mtype == "result":
+            result_meta = msg
+            continue
+        if mtype != "assistant":
             continue
         num_turns += 1
         content = msg.get("message", {}).get("content")
@@ -178,6 +188,13 @@ def _extract_activity(text):
                 cmd = (inp.get("command") or "").strip()
                 if cmd and cmd not in bash_calls:
                     bash_calls.append(cmd.splitlines()[0][:200])
+
+    # Fall back to the result envelope's num_turns if no assistant messages
+    # were present in the stream (some claude-code-action runs only persist
+    # the final result line, not the intermediate conversation).
+    if num_turns == 0 and isinstance(result_meta, dict):
+        num_turns = int(result_meta.get("num_turns") or 0)
+
     parts = []
     if files_read:
         parts.append("**Files read:**")
@@ -193,7 +210,32 @@ def _extract_activity(text):
     if bash_calls:
         parts.append("\n**Bash commands (first per turn):**")
         parts.extend(f"- `{c}`" for c in bash_calls[:10])
+
     parts.append(f"\n_Tool-call turns: {num_turns}._")
+
+    if isinstance(result_meta, dict):
+        meta_bits = []
+        for k in ("duration_ms", "total_cost_usd", "permission_denials_count",
+                  "is_error"):
+            v = result_meta.get(k)
+            if v is not None:
+                meta_bits.append(f"{k}={v}")
+        if "modelUsage" in result_meta and isinstance(result_meta["modelUsage"], dict):
+            for model, usage in result_meta["modelUsage"].items():
+                meta_bits.append(f"model={model}")
+                break
+        if meta_bits:
+            parts.append("\n**Run metadata:** " + ", ".join(meta_bits))
+
+    if not (files_read or grep_patterns or globs or bash_calls):
+        # No tool activity at all — be explicit so reviewers don't think the
+        # extractor is broken.
+        parts.insert(
+            0,
+            "_No tool-call activity recorded in the agent output envelope. "
+            "Only the final `result` line was persisted._",
+        )
+
     return "\n".join(parts).strip()
 
 
