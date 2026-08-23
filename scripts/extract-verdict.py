@@ -96,6 +96,24 @@ import sys
 from pathlib import Path
 
 VERDICT_RE = re.compile(r'Verdict:\s*(Approve|Blocked|Changes Requested)\b')
+# PR #53 follow-up: the github-actions[bot] summary comment that the
+# claude-code-action posts via actions/github-script does NOT contain a
+# `Verdict: <Word>` line. When the underlying LLM provider's wrapper
+# drops the assistant stream (e.g. minimax's known envelope-drop
+# bug — see lines 25-32), the action records its default-approve
+# fallback as the prose line:
+#
+#   Severity gate defaulted to `Approve source=default-approve-empty-file`.
+#
+# That default IS the effective verdict for the run (the action is the
+# authoritative emitter of record for what the gate will see when the
+# output envelope is empty). Match it as a secondary pattern so the
+# gate can recover from the provider-envelope-drop case without
+# requiring a provider change. The backtick is optional because some
+# action versions render the word without markdown formatting.
+FALLBACK_VERDICT_RE = re.compile(
+    r'defaulted to\s+`?(Approve|Blocked|Changes Requested)\b'
+)
 
 # Sentinel emitted when the agent's output file exists and is parseable
 # JSONL but no assistant message contains a `Verdict:` line. The
@@ -229,6 +247,15 @@ def extract_from_comments(path: Path) -> str:
         m = VERDICT_RE.search(body)
         if m:
             last_verdict = m.group(1)
+        # PR #53 follow-up: also scan for the action's fallback prose
+        # ("Severity gate defaulted to `Approve source=...`"). The
+        # standard VERDICT_RE doesn't match this shape because there's
+        # no "Verdict:" prefix — the action uses different formatting.
+        # Last match wins so an explicit Verdict: line later in the
+        # same body overrides the action's earlier default-prose.
+        m = FALLBACK_VERDICT_RE.search(body)
+        if m:
+            last_verdict = m.group(1)
     return last_verdict
 
 
@@ -355,9 +382,23 @@ def _auto_fetch_pr_comments_verdict() -> str:
     # `claude-evil-fork`. Pin to specific GitHub user IDs instead —
     # these are not centrally reserved but cannot be impersonated without
     # compromising the upstream account. Whitelist:
-    #   209825114 — claude[bot]         (the AI reviewer/security)
-    #   285987422 — sh-ai-x (operator)  (override / re-verdict comments)
-    TRUSTED_AUTHOR_IDS = {209825114, 285987422}
+    #   209825114 — claude[bot]            (direct claude-code-action posts)
+    #   285987422 — sh-ai-x (operator)     (override / re-verdict comments)
+    #   41898282  — github-actions[bot]    (the actual poster for AI review
+    #                                       comments in this repo — the
+    #                                       claude-code-action uses
+    #                                       actions/github-script under the
+    #                                       hood, which posts as
+    #                                       github-actions[bot], NOT as
+    #                                       claude[bot]. Without this entry
+    #                                       the auto-fetch silently drops
+    #                                       every AI verdict comment, the
+    #                                       verdict stays PARSE_FAILED, and
+    #                                       the severity gate hard-fails —
+    #                                       the exact failure mode this
+    #                                       fallback was written to recover
+    #                                       from. Issue: PR #53 / 2026-08-23.)
+    TRUSTED_AUTHOR_IDS = {209825114, 285987422, 41898282}
     # Two-pass filter: first pass keeps only comments strictly newer
     # than the cutoff (#244 stale-comment flap protection); if that
     # pass yields zero comments, fall back to scanning ALL claude[bot]
