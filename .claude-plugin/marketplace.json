@@ -1,0 +1,19 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "archidraw",
+  "owner": {
+    "name": "sanghee",
+    "url": "https://github.com/sanghee"
+  },
+  "plugins": [
+    {
+      "name": "archidraw",
+      "description": "Excalidraw-style diagram MCP server. Create, query, group, align, and export elements from Claude Code or Codex via 9 MCP tools. Optional companion GUI at localhost:5173.",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/sh-ai-x/archidraw",
+        "ref": "main"
+      }
+    }
+  ]
+}

@@ -1,12 +1,21 @@
 ---
 name: archidraw
-description: Launch archidraw — the Excalidraw-compatible scene editor for AI agents.
-triggers:
-  - "start archidraw"
-  - "archidraw dev"
-  - "/dev-kit:archidraw"
-  - "open archidraw"
+description: Create and edit Excalidraw-style diagrams via the archidraw MCP server. Invoke when the user wants to sketch architecture, flowcharts, ER diagrams, sequence diagrams, or any whiteboard-style illustration. Do NOT use for pure-text content, code editing, or non-visual tasks.
+when_to_use: User asks to draw, sketch, diagram, whiteboard, or visually represent a system, architecture, workflow, or data model. Also use when an existing scene needs editing, exporting, or clearing.
+allowed-tools:
+  - mcp__archidraw__create_element
+  - mcp__archidraw__update_element
+  - mcp__archidraw__delete_element
+  - mcp__archidraw__query_elements
+  - mcp__archidraw__group_elements
+  - mcp__archidraw__align_elements
+  - mcp__archidraw__get_scene
+  - mcp__archidraw__clear_scene
+  - mcp__archidraw__export_scene
+category: diagram
 ---
+
+> Codex runtime caveat — until `openai/codex#19582` lands, the MCP server in this plugin is launched from the relative path `bin/archidraw-mcp` with `--db ./.data/archidraw.db` (see `.codex-plugin/mcp.json`). If a plugin install lands in a non-relative cwd, fall back to `codex mcp add archidraw "$(pwd)/bin/archidraw-mcp" -- --db "$(pwd)/.data/archidraw.db"`. Claude Code runs the same plugin via `${CLAUDE_PLUGIN_ROOT}/bin/archidraw-mcp` and interpolates `${CLAUDE_PLUGIN_DATA}/archidraw.db` automatically.
 
 # archidraw
 

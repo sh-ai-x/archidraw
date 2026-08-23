@@ -4,6 +4,39 @@ Archidraw is a local, MCP-controlled whiteboard: Claude Code edits a scene and t
 
 ![Archidraw demo](e2e/screenshots/01-drawn.png)
 
+## Install
+
+The plugin ships as `archidraw` from this repo's `.claude-plugin/marketplace.json`. One-CLI install for Claude Code; a manual copy for Codex until `openai/codex#19582` lands.
+
+### Claude Code
+
+```bash
+# Point Claude Code at the GitHub marketplace entry — same form dev-kit uses.
+claude plugin marketplace add github:sh-ai-x/archidraw
+claude plugin install archidraw@archidraw
+
+# In a session: /plugin list shows archidraw enabled and 9 mcp__archidraw__* tools available.
+```
+
+The first `archidraw-mcp` invocation runs `pnpm install --prod --frozen-lockfile` and `pnpm --filter @archidraw/mcp-server build` on demand; subsequent calls hit the cached `dist/`. The SQLite scene store lands at `${CLAUDE_PLUGIN_DATA}/archidraw.db`.
+
+### Codex (manual copy until openai/codex#19582 lands)
+
+```bash
+mkdir -p ~/.codex/plugins/archidraw
+cp -R .codex-plugin bin packages skills LICENSE README.md ~/.codex/plugins/archidraw/
+cd ~/.codex/plugins/archidraw && pnpm install --frozen-lockfile && pnpm --filter @archidraw/mcp-server build
+codex plugin add ~/.codex/plugins/archidraw
+```
+
+`.codex-plugin/mcp.json` ships a relative-path workaround for the unresolved `${CLAUDE_PLUGIN_ROOT}` interpolation bug — see the caveat under "Install as an MCP plugin (Codex)" below. After `openai/codex#19582` lands, switch to the marketplace form.
+
+## Requirements
+
+- Node.js 22 or newer (the MCP server targets `ES2022` and depends on Node >= 22 typing).
+- pnpm >= 10.18 (matches `packageManager` at the repo root).
+- A C/C++ toolchain for `better-sqlite3` (Xcode CLT on macOS, `build-essential` on Debian/Ubuntu, `gcc` + `make` on Fedora). The plugin always passes `--db` to the MCP server, so the native module is effectively required at runtime.
+
 ## Quickstart
 
 ```bash
@@ -28,10 +61,10 @@ git clone https://github.com/sh-ai-x/archidraw.git
 cd archidraw
 
 # Build the install tarball (excludes node_modules; the shim installs deps on first run)
-git archive -o /tmp/archidraw-0.2.0.tgz HEAD
+git archive -o /tmp/archidraw-0.3.0.tgz HEAD
 # or:  pnpm pack --pack-destination /tmp
 
-claude plugin install /tmp/archidraw-0.2.0.tgz
+claude plugin install /tmp/archidraw-0.3.0.tgz
 ```
 
 Claude Code runs the shim, which on first call installs dependencies (`pnpm install --prod --frozen-lockfile`) and builds the MCP server (`pnpm --filter @archidraw/mcp-server build`). Subsequent calls hit the cached `dist/`.

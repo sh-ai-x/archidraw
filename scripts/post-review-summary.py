@@ -28,6 +28,12 @@ This script is a defensive post-step that:
    plus a clear "no verdict detected" note, so consumers can see what
    the agent actually said and the gate's `default-approve-empty-file`
    source remains the canonical signal.
+5. Last-resort (MiniMax-M3 fix, #55 regression): if the agent emitted
+   ZERO assistant text blocks but DID make tool calls, synthesize an
+   activity summary from the tool_use blocks (files Read, Grep/Glob
+   patterns, Bash commands targeting the PR) and post that. Consumers
+   at least see what the agent inspected, instead of the unhelpful
+   "No review summary produced." notice.
 
 Usage (in workflow):
   python3 scripts/post-review-summary.py \
@@ -85,8 +91,13 @@ def _load_last_assistant_text(path):
         return ""
     if len(text) < 10:
         return ""
+    return _collect_assistant_text(text.splitlines())
+
+
+def _collect_assistant_text(lines):
+    """Concatenate `text` blocks from assistant messages across JSONL lines."""
     blocks = []
-    for line in text.splitlines():
+    for line in lines:
         line = line.strip()
         if not line or not line.startswith("{"):
             continue
@@ -110,6 +121,150 @@ def _load_last_assistant_text(path):
         elif isinstance(content, str):
             blocks.append(content)
     return "\n\n".join(t for t in blocks if t.strip())
+
+
+def _extract_activity(text):
+    """Build a deterministic activity summary from tool_use blocks in the log.
+
+    Used as a last-resort fallback when the assistant emitted no text at all
+    (e.g. MiniMax-M3 finishes a 30-turn run with only tool_use blocks and no
+    trailing text). Returns a markdown bullet list of files Read, Grep
+    patterns used, and Bash invocations targeting the PR — enough signal
+    for a human reviewer to see what the agent actually inspected.
+
+    Also picks up the final `{"type":"result",...}` envelope when only that
+    is present (some claude-code-action runs write just the result line
+    instead of the full JSONL stream) and reports its num_turns, cost, and
+    permission_denials_count so reviewers can see *something* useful.
+
+    Handles three shapes:
+      1. JSONL stream (one JSON object per line, compact)
+      2. Pretty-printed JSON (single object, multi-line indented)
+      3. Pretty-printed JSON array (multiple objects, multi-line indented)
+    """
+    files_read = []
+    grep_patterns = []
+    globs = []
+    bash_calls = []
+    num_turns = 0
+    result_meta = None
+
+    def _consume(msg):
+        nonlocal num_turns, result_meta
+        if not isinstance(msg, dict):
+            return
+        mtype = msg.get("type")
+        if mtype == "result":
+            result_meta = msg
+            return
+        if mtype != "assistant":
+            return
+        num_turns += 1
+        content = msg.get("message", {}).get("content")
+        if content is None:
+            content = msg.get("content")
+        if not isinstance(content, list):
+            return
+        for block in content:
+            if not (isinstance(block, dict) and block.get("type") == "tool_use"):
+                continue
+            name = block.get("name", "")
+            inp = block.get("input", {}) or {}
+            if not isinstance(inp, dict):
+                inp = {}
+            if name == "Read":
+                p = inp.get("file_path") or inp.get("path") or ""
+                if p and p not in files_read:
+                    files_read.append(p)
+            elif name == "Grep":
+                pat = inp.get("pattern", "")
+                if pat and pat not in grep_patterns:
+                    grep_patterns.append(pat)
+            elif name == "Glob":
+                pat = inp.get("pattern", "")
+                if pat and pat not in globs:
+                    globs.append(pat)
+            elif name == "Bash":
+                cmd = (inp.get("command") or "").strip()
+                if cmd and cmd not in bash_calls:
+                    bash_calls.append(cmd.splitlines()[0][:200])
+
+    # Try JSONL first (the common case for claude-code-action).
+    jsonl_hits = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        jsonl_hits += 1
+        _consume(msg)
+
+    # Fallback: file might be pretty-printed JSON (object or array) instead
+    # of JSONL. Try to parse the whole text as one JSON document.
+    if jsonl_hits <= 1:
+        stripped = text.strip()
+        if stripped.startswith(("{", "[")):
+            try:
+                doc = json.loads(stripped)
+            except json.JSONDecodeError:
+                doc = None
+            if isinstance(doc, dict):
+                _consume(doc)
+            elif isinstance(doc, list):
+                for item in doc:
+                    _consume(item)
+
+    # Fall back to the result envelope's num_turns if no assistant messages
+    # were present in the stream (some claude-code-action runs only persist
+    # the final result line, not the intermediate conversation).
+    if num_turns == 0 and isinstance(result_meta, dict):
+        num_turns = int(result_meta.get("num_turns") or 0)
+
+    parts = []
+    if files_read:
+        parts.append("**Files read:**")
+        parts.extend(f"- `{p}`" for p in files_read[:20])
+        if len(files_read) > 20:
+            parts.append(f"- …and {len(files_read) - 20} more")
+    if grep_patterns:
+        parts.append("\n**Grep patterns:**")
+        parts.extend(f"- `{p}`" for p in grep_patterns[:10])
+    if globs:
+        parts.append("\n**Glob patterns:**")
+        parts.extend(f"- `{p}`" for p in globs[:10])
+    if bash_calls:
+        parts.append("\n**Bash commands (first per turn):**")
+        parts.extend(f"- `{c}`" for c in bash_calls[:10])
+
+    parts.append(f"\n_Tool-call turns: {num_turns}._")
+
+    if isinstance(result_meta, dict):
+        meta_bits = []
+        for k in ("duration_ms", "total_cost_usd", "permission_denials_count",
+                  "is_error"):
+            v = result_meta.get(k)
+            if v is not None:
+                meta_bits.append(f"{k}={v}")
+        if "modelUsage" in result_meta and isinstance(result_meta["modelUsage"], dict):
+            for model, usage in result_meta["modelUsage"].items():
+                meta_bits.append(f"model={model}")
+                break
+        if meta_bits:
+            parts.append("\n**Run metadata:** " + ", ".join(meta_bits))
+
+    if not (files_read or grep_patterns or globs or bash_calls):
+        # No tool activity at all — be explicit so reviewers don't think the
+        # extractor is broken.
+        parts.insert(
+            0,
+            "_No tool-call activity recorded in the agent output envelope. "
+            "Only the final `result` line was persisted._",
+        )
+
+    return "\n".join(parts).strip()
 
 
 def _detect_verdict(assistant_text):
@@ -178,17 +333,34 @@ def main():
                 f"no verdict line; posting raw output to PR "
                 f"#{args.pr_number} as a fallback.")
     else:
+        # Last-resort path: the agent emitted no `text` blocks (typical on
+        # MiniMax-M3 when it ends a long run with only tool_use blocks and
+        # no trailing assistant text). Build a deterministic activity
+        # summary from the tool_use blocks so consumers at least see what
+        # the agent inspected. Severity gate still defaults to Approve via
+        # source=default-approve-empty-file — this branch only changes what
+        # gets posted as the PR comment, not how the gate resolves.
+        activity = _extract_activity(
+            chosen.read_text(encoding="utf-8", errors="replace")
+        )
         body = (
             f"{marker}\n\n"
-            f"**No review summary produced.**\n\n"
-            f"The `{args.job}` agent ran but its output file "
-            f"(`{chosen}`) contains no assistant text. This is almost "
-            f"always a provider/install issue, not a clean PR.\n\n"
+            f"**Agent ran but emitted no review text** "
+            f"(provider: claude-code-action via `vars.CI_REVIEW_PROVIDER`; "
+            f"output envelope has no assistant `text` blocks).\n\n"
+            f"Below is the tool-call activity the agent actually performed. "
+            f"A human reviewer should re-run the workflow (or run "
+            f"`bin/babysit-pr-local.sh`) to get a written review.\n\n"
+            f"{activity}\n\n"
+            f"---\n\n"
             f"Severity gate defaulted to `Approve "
-            f"source=default-approve-empty-file`.\n"
+            f"source=default-approve-empty-file`. This is NOT a clean PR — "
+            f"it just means the agent's empty output couldn't produce a "
+            f"parseable verdict.\n"
         )
-        note = (f"::warning::post-review-summary: agent output empty; "
-                f"posting synthetic fallback to PR #{args.pr_number}.")
+        note = (f"::warning::post-review-summary: agent output had no "
+                f"assistant text; posting tool-activity fallback to PR "
+                f"#{args.pr_number}.")
 
     print(note)
     code, output = _post_comment(args.pr_number, body)
