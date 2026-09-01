@@ -26,10 +26,22 @@ else
   DIR="$(cd "$(dirname "$0")/.." && pwd)"
 fi
 
-# Idempotent dependency install. `pnpm install --prod --frozen-lockfile` is
-# a no-op when node_modules already exists and is cheap enough to leave in
-# place for users who clone fresh.
+# Idempotent dependency install. We probe for the resolved deps the MCP
+# server actually needs (pnpm hoists these into the mcp-server's local
+# `node_modules/` because the root package.json has no direct deps).
+# Checking only the existence of `$DIR/node_modules/` is insufficient --
+# an empty or stubbed directory (e.g. a partial clone, a wiped checkout,
+# or a previous failed install) would otherwise skip `pnpm install`
+# and the server would crash on first import with ERR_MODULE_NOT_FOUND.
+MCP_DEPS="$DIR/packages/mcp-server/node_modules"
+NEED_INSTALL=0
 if [ ! -d "$DIR/node_modules" ]; then
+  NEED_INSTALL=1
+elif [ ! -e "$MCP_DEPS/@modelcontextprotocol/sdk" ] \
+  || [ ! -e "$MCP_DEPS/@archidraw/store" ]; then
+  NEED_INSTALL=1
+fi
+if [ "$NEED_INSTALL" = "1" ]; then
   echo "archidraw-mcp: installing dependencies (one-time)..." >&2
   (cd "$DIR" && pnpm install --prod --frozen-lockfile) >&2
 fi
